@@ -51,7 +51,8 @@ Write-Host ""
 # Define paths
 $buildDir = "build\windows\x64\runner\Release"
 $outputDir = "output"
-$exeName = "file_usage_finder.exe"
+$originalExeName = "file_usage_finder.exe"
+$exeName = "FileUsageFinder.exe"
 
 # Ensure output directory exists
 if (-not (Test-Path -Path $outputDir)) {
@@ -68,6 +69,13 @@ try {
     
     # Copy all files from Release to output
     Copy-Item -Path "$buildDir\*" -Destination $outputDir -Recurse -Force
+
+    # Rename the executable in the output directory to the desired name
+    $originalExePath = Join-Path $outputDir $originalExeName
+    $exePath = Join-Path $outputDir $exeName
+    if (Test-Path -Path $originalExePath) {
+        Rename-Item -Path $originalExePath -NewName $exeName -Force
+    }
     
     Write-Host "✓ Files copied successfully" -ForegroundColor Green
     Write-Host ""
@@ -75,7 +83,6 @@ try {
     Write-Host "Executable: $outputDir\$exeName" -ForegroundColor Cyan
     
     # Display file info
-    $exePath = Join-Path $outputDir $exeName
     if (Test-Path -Path $exePath) {
         $fileInfo = Get-Item $exePath
         Write-Host ""

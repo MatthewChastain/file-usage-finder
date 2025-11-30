@@ -207,7 +207,7 @@ Invoke-WebRequest -Uri \$url -OutFile \$output -UseBasicParsing
     }
   }
 
-  /// Get detailed process information by PID
+  /// Get detailed process information by PID (internal)
   Future<ProcessInfo?> _getProcessDetailsByPid(int pid) async {
     try {
       final result = await Process.run('powershell', [
@@ -283,6 +283,30 @@ if (\$proc) {
       // Process may have exited
     }
     return null;
+  }
+
+  /// Public wrapper to get detailed process information by PID.
+  Future<ProcessInfo?> getProcessDetailsByPid(int pid) async {
+    return _getProcessDetailsByPid(pid);
+  }
+
+  /// Refresh details for a list of processes by PID without
+  /// re-running the full Handle.exe scan. Any processes that
+  /// have exited will be omitted from the returned list.
+  Future<List<ProcessInfo>> refreshProcessDetails(
+    List<ProcessInfo> current,
+  ) async {
+    final refreshed = <ProcessInfo>[];
+
+    for (final proc in current) {
+      final updated = await _getProcessDetailsByPid(proc.pid);
+      if (updated != null) {
+        refreshed.add(updated);
+      }
+      // If null, the process likely exited; we just drop it.
+    }
+
+    return refreshed;
   }
 
   /// Kill a process by PID (use with caution!)

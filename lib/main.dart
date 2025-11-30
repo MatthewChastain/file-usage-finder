@@ -3,9 +3,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
+import 'package:file_selector/file_selector.dart';
 import 'services/file_handle_service.dart';
 import 'widgets/file_browser.dart';
 import 'widgets/file_info_panel.dart';
+import 'widgets/process_card.dart';
 import 'providers/portable_theme_provider.dart';
 
 void main() {
@@ -67,50 +69,80 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
   String? _selectedFilePath;
   List<ProcessInfo> _processes = [];
   bool _isScanning = false;
-  Timer? _autoRefreshTimer;
+  Timer? _fileMonitorTimer;
+  String? _statusMessage;
 
   @override
   void initState() {
     super.initState();
-    // Start auto-refresh if enabled
-    if (widget.themeProvider.autoRefreshEnabled) {
-      _startAutoRefresh();
+  }
+
+  void _startFileMonitor() {
+    _fileMonitorTimer?.cancel();
+
+    // Only monitor when we have a selected file and at least one
+    // detected process; this avoids unnecessary work before the
+    // first manual scan.
+    if (_selectedFilePath == null || _processes.isEmpty) {
+      return;
     }
+
+    _fileMonitorTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) async {
+        if (!mounted) return;
+        if (_selectedFilePath == null) return;
+        if (_isScanning) return; // avoid racing with manual scans
+        if (_processes.isEmpty) return; // nothing to monitor
+
+        final file = File(_selectedFilePath!);
+        if (!await file.exists()) {
+          return;
+        }
+
+        try {
+          final detected = await _fileHandleService
+              .findProcessesUsingFile(_selectedFilePath!);
+
+          // Compare PID sets; if unchanged, do nothing to avoid
+          // unnecessary rebuilds.
+          final currentPids = _processes.map((p) => p.pid).toSet();
+          final newPids = detected.map((p) => p.pid).toSet();
+          final sameLength = currentPids.length == newPids.length;
+          final sameSet = sameLength && currentPids.containsAll(newPids);
+          if (sameSet) {
+            return;
+          }
+
+          setState(() {
+            _processes = detected
+              ..sort((a, b) {
+                final nameA =
+                    (a.description ?? a.processName).toLowerCase();
+                final nameB =
+                    (b.description ?? b.processName).toLowerCase();
+                final nameCmp = nameA.compareTo(nameB);
+                if (nameCmp != 0) return nameCmp;
+                return a.pid.compareTo(b.pid);
+              });
+          });
+        } catch (_) {
+          // Ignore background scan errors to avoid user-facing noise.
+        }
+      },
+    );
+  }
+
+  void _stopFileMonitor() {
+    _fileMonitorTimer?.cancel();
+    _fileMonitorTimer = null;
   }
 
   @override
   void dispose() {
+    _stopFileMonitor();
     _filePathController.dispose();
-    _autoRefreshTimer?.cancel();
     super.dispose();
-  }
-  
-  void _startAutoRefresh() {
-    _autoRefreshTimer?.cancel();
-    if (_selectedFilePath != null) {
-      _autoRefreshTimer = Timer.periodic(
-        Duration(seconds: widget.themeProvider.refreshInterval),
-        (_) => _scanForProcesses(),
-      );
-    }
-  }
-  
-  void _stopAutoRefresh() {
-    _autoRefreshTimer?.cancel();
-    _autoRefreshTimer = null;
-  }
-  
-  void _toggleAutoRefresh() {
-    final newState = !widget.themeProvider.autoRefreshEnabled;
-    widget.themeProvider.setAutoRefreshEnabled(newState);
-    
-    if (newState) {
-      _startAutoRefresh();
-      _showMessage('Auto-refresh enabled');
-    } else {
-      _stopAutoRefresh();
-      _showMessage('Auto-refresh disabled');
-    }
   }
 
   Future<void> _pickFile() async {
@@ -121,6 +153,8 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
 
     if (result != null) {
       _setFilePath(result);
+      // Automatically scan when a file is chosen from the picker.
+      await _scanForProcesses();
     }
   }
 
@@ -130,14 +164,11 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
       _filePathController.text = path;
       _processes = [];
     });
+    _stopFileMonitor();
     // Add to recent files
     widget.themeProvider.addRecentFile(path);
-    // Restart auto-refresh if enabled
-    if (widget.themeProvider.autoRefreshEnabled) {
-      _startAutoRefresh();
-    }
   }
-
+  
   Future<void> _scanForProcesses() async {
     if (_selectedFilePath == null) {
       _showMessage('Please select a file first');
@@ -164,12 +195,25 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
       final processes = await _fileHandleService.findProcessesUsingFile(
         _selectedFilePath!,
       );
+
       setState(() {
         _processes = processes;
+        _processes.sort((a, b) {
+          final nameA = (a.description ?? a.processName).toLowerCase();
+          final nameB = (b.description ?? b.processName).toLowerCase();
+          final nameCmp = nameA.compareTo(nameB);
+          if (nameCmp != 0) return nameCmp;
+          return a.pid.compareTo(b.pid);
+        });
         _isScanning = false;
       });
 
-      if (processes.isEmpty && !widget.themeProvider.autoRefreshEnabled) {
+      // Start background monitoring so we detect when processes
+      // release the file (or new ones acquire it) without the
+      // user having to press Scan again.
+      _startFileMonitor();
+
+      if (processes.isEmpty) {
         _showMessage('No processes found using this file');
       }
     } catch (e) {
@@ -217,9 +261,9 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
   }
 
   void _showMessage(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    setState(() {
+      _statusMessage = message;
+    });
   }
 
   Future<void> _copyToClipboard(String text, String label) async {
@@ -241,15 +285,59 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
       return;
     }
 
+    // Refresh details before exporting so we capture the latest
+    // per-process stats without depending on the UI's per-card state.
+    final latestProcesses =
+        await _fileHandleService.refreshProcessDetails(_processes);
+
+    if (latestProcesses.isEmpty) {
+      _showMessage('No results to export');
+      return;
+    }
+
+    // Collect machine-level debug information for the export.
+    final env = Platform.environment;
+    final hostName = Platform.localHostname;
+    final os = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+    final processorCount = Platform.numberOfProcessors;
+    final user = [
+      if (env['USERDOMAIN'] != null) env['USERDOMAIN'],
+      env['USERNAME'],
+    ].whereType<String>().join('\\');
+    final userProfile = env['USERPROFILE'] ?? env['HOME'] ?? '';
+    final currentDir = Directory.current.path;
+    final exePath = Platform.resolvedExecutable;
+
+    final now = DateTime.now();
+
     final buffer = StringBuffer();
     buffer.writeln('File Usage Finder - Scan Results');
-    buffer.writeln('='* 50);
+    buffer.writeln('=' * 50);
+    buffer.writeln('Scan Date: $now');
     buffer.writeln('Target File: $_selectedFilePath');
-    buffer.writeln('Scan Date: ${DateTime.now()}');
-    buffer.writeln('Total Processes: ${_processes.length}');
-    buffer.writeln('\n');
+    buffer.writeln('Total Processes: ${latestProcesses.length}');
+    buffer.writeln('');
 
-    for (final process in _processes) {
+    buffer.writeln('Machine Information');
+    buffer.writeln('-' * 50);
+    buffer.writeln('Host Name       : $hostName');
+    buffer.writeln('Operating System: $os');
+    buffer.writeln('Processors      : $processorCount');
+    if (user.isNotEmpty) {
+      buffer.writeln('User            : $user');
+    }
+    if (userProfile.isNotEmpty) {
+      buffer.writeln('User Profile    : $userProfile');
+    }
+    buffer.writeln('Working Dir     : $currentDir');
+    buffer.writeln('Executable      : $exePath');
+    buffer.writeln('');
+
+    buffer.writeln('Processes');
+    buffer.writeln('-' * 50);
+    buffer.writeln('');
+
+    for (final process in latestProcesses) {
       buffer.writeln('Process: ${process.description ?? process.processName}');
       buffer.writeln('  PID: ${process.pid}');
       if (process.executablePath != null) {
@@ -274,82 +362,31 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
     }
 
     try {
-      final outputDir = Directory('output');
-      if (!await outputDir.exists()) {
-        await outputDir.create();
+      final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-');
+      final defaultFileName = 'scan_results_$timestamp.txt';
+
+      // Let the user choose where to save the file and what to name it.
+      final saveLocation = await getSaveLocation(
+        suggestedName: defaultFileName,
+        acceptedTypeGroups: [
+          const XTypeGroup(label: 'Text Files', extensions: ['txt']),
+        ],
+      );
+
+      if (saveLocation == null) {
+        _showMessage('Export canceled');
+        return;
       }
 
-      final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-');
-      final fileName = 'scan_results_$timestamp.txt';
-      final file = File('output/$fileName');
+      final file = File(saveLocation.path);
       await file.writeAsString(buffer.toString());
 
-      _showMessage('Results exported to $fileName');
+      _showMessage('Results exported to ${path.basename(file.path)}');
     } catch (e) {
       _showMessage('Error exporting results: $e');
     }
   }
 
-  String _formatDuration(String? startTimeString) {
-    if (startTimeString == null) return 'Unknown';
-    
-    // Parse the start time (could be in /Date()/ format or ISO format)
-    DateTime? startTime;
-    if (startTimeString.startsWith('/Date(') && startTimeString.endsWith(')/')) {
-      try {
-        final milliseconds = int.parse(
-          startTimeString.substring(6, startTimeString.length - 2),
-        );
-        startTime = DateTime.fromMillisecondsSinceEpoch(milliseconds);
-      } catch (e) {
-        return 'Unknown';
-      }
-    }
-    
-    if (startTime == null) return 'Unknown';
-    
-    final duration = DateTime.now().difference(startTime);
-    if (duration.inDays > 0) {
-      return '${duration.inDays}d ${duration.inHours % 24}h';
-    } else if (duration.inHours > 0) {
-      return '${duration.inHours}h ${duration.inMinutes % 60}m';
-    } else if (duration.inMinutes > 0) {
-      return '${duration.inMinutes}m';
-    }
-    return '${duration.inSeconds}s';
-  }
-
-  Widget _buildInfoRow(String label, String value, IconData icon) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(
-          icon,
-          size: 16,
-          color: isDark ? Colors.grey[400] : Colors.grey[600],
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: isDark ? Colors.grey[400] : Colors.grey[600],
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(value, style: const TextStyle(fontSize: 13)),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -360,28 +397,13 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
           actions: [
             IconButton(
               icon: Icon(
-                widget.themeProvider.autoRefreshEnabled
-                    ? Icons.refresh
-                    : Icons.refresh_outlined,
-              ),
-              tooltip: widget.themeProvider.autoRefreshEnabled
-                  ? 'Auto-Refresh ON (${widget.themeProvider.refreshInterval}s)'
-                  : 'Auto-Refresh OFF',
-              onPressed: _toggleAutoRefresh,
-            ),
-            IconButton(
-              icon: Icon(
                 widget.themeProvider.themeMode == ThemeMode.dark
                     ? Icons.dark_mode
-                    : widget.themeProvider.themeMode == ThemeMode.light
-                        ? Icons.light_mode
-                        : Icons.brightness_auto,
+                    : Icons.light_mode,
               ),
               tooltip: widget.themeProvider.themeMode == ThemeMode.dark
-                  ? 'Dark Mode (click for System)'
-                  : widget.themeProvider.themeMode == ThemeMode.light
-                      ? 'Light Mode (click for Dark)'
-                      : 'System Mode (click for Light)',
+                  ? 'Dark Mode (click for Light)'
+                  : 'Light Mode (click for Dark)',
               onPressed: widget.themeProvider.toggleTheme,
             ),
           ],
@@ -411,7 +433,15 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
                           PopupMenuButton<String>(
                             tooltip: 'Recent Files',
                             icon: const Icon(Icons.history, size: 20),
-                            onSelected: _setFilePath,
+                            onSelected: (value) async {
+                              if (value == '__clear__') {
+                                // Handled in onTap of the menu item.
+                                return;
+                              }
+                              _setFilePath(value);
+                              // Automatically scan when a recent file is selected.
+                              await _scanForProcesses();
+                            },
                             itemBuilder: (context) => [
                               ...widget.themeProvider.recentFiles.map(
                                 (filePath) => PopupMenuItem(
@@ -436,7 +466,7 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
                                     ],
                                   ),
                                 ),
-                              ).toList(),
+                              ),
                               const PopupMenuDivider(),
                               PopupMenuItem(
                                 value: '__clear__',
@@ -483,6 +513,7 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
                                           _filePathController.clear();
                                           _processes = [];
                                         });
+                                        _stopFileMonitor();
                                       },
                                       tooltip: 'Clear',
                                     )
@@ -496,7 +527,9 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
                               } else {
                                 setState(() {
                                   _selectedFilePath = null;
+                                  _processes = [];
                                 });
+                                _stopFileMonitor();
                               }
                             },
                             onSubmitted: (value) {
@@ -574,7 +607,16 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
                   ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 4),
+            if (_statusMessage != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4.0),
+                child: Text(
+                  _statusMessage!,
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ),
+            const SizedBox(height: 4),
             Expanded(
               child: _processes.isEmpty
                   ? Center(
@@ -589,232 +631,17 @@ class _FileUsageFinderPageState extends State<FileUsageFinderPage> {
                       itemCount: _processes.length,
                       itemBuilder: (context, index) {
                         final process = _processes[index];
-                        return Card(
-                          elevation: 2,
-                          margin: const EdgeInsets.symmetric(
-                            vertical: 4,
-                            horizontal: 0,
-                          ),
-                          child: ExpansionTile(
-                            leading: const Icon(
-                              Icons.apps,
-                              size: 32,
-                              color: Colors.blue,
-                            ),
-                            title: Text(
-                              process.description ?? process.processName,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                              ),
-                            ),
-                            subtitle: Wrap(
-                              spacing: 8,
-                              children: [
-                                Text('PID: ${process.pid}'),
-                                if (process.workingSetSize != null)
-                                  Text('• Memory: ${process.formattedMemory}'),
-                                if (process.startTime != null)
-                                  Text('• Running: ${_formatDuration(process.startTime)}'),
-                              ],
-                            ),
-                            trailing: IconButton(
-                              icon: const Icon(
-                                Icons.close,
-                                color: Colors.red,
-                              ),
-                              tooltip: 'Terminate Process',
-                              onPressed: () => _terminateProcess(process),
-                            ),
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.all(16.0),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    _buildInfoRow(
-                                      'Process ID',
-                                      process.pid.toString(),
-                                      Icons.tag,
-                                    ),
-                                    const SizedBox(height: 8),
-                                    if (process.description != null &&
-                                        process.description !=
-                                            process.processName)
-                                      _buildInfoRow(
-                                        'Process Name',
-                                        process.processName,
-                                        Icons.terminal,
-                                      ),
-                                    if (process.description != null &&
-                                        process.description !=
-                                            process.processName)
-                                      const SizedBox(height: 8),
-                                    if (process.isElevated != null)
-                                      _buildInfoRow(
-                                        'Privilege Level',
-                                        process.privilegeLevel,
-                                        process.isElevated!
-                                            ? Icons.admin_panel_settings
-                                            : Icons.person,
-                                      ),
-                                    if (process.isElevated != null)
-                                      const SizedBox(height: 8),
-                                    if (process.userName != null)
-                                      _buildInfoRow(
-                                        'User',
-                                        process.userName!,
-                                        Icons.account_circle,
-                                      ),
-                                    if (process.userName != null)
-                                      const SizedBox(height: 8),
-                                    if (process.cpuUsage != null)
-                                      _buildInfoRow(
-                                        'CPU Usage',
-                                        process.formattedCpu,
-                                        Icons.speed,
-                                      ),
-                                    if (process.cpuUsage != null)
-                                      const SizedBox(height: 8),
-                                    if (process.threadCount != null)
-                                      _buildInfoRow(
-                                        'Threads',
-                                        process.threadCount.toString(),
-                                        Icons.linear_scale,
-                                      ),
-                                    if (process.threadCount != null)
-                                      const SizedBox(height: 8),
-                                    if (process.handleCount != null)
-                                      _buildInfoRow(
-                                        'Handles',
-                                        process.handleCount.toString(),
-                                        Icons.link,
-                                      ),
-                                    if (process.handleCount != null)
-                                      const SizedBox(height: 8),
-                                    if (process.parentProcessName != null)
-                                      _buildInfoRow(
-                                        'Parent Process',
-                                        '${process.parentProcessName} (${process.parentProcessId})',
-                                        Icons.account_tree,
-                                      ),
-                                    if (process.parentProcessName != null)
-                                      const SizedBox(height: 8),
-                                    if (process.product != null)
-                                      _buildInfoRow(
-                                        'Product',
-                                        process.product!,
-                                        Icons.inventory_2,
-                                      ),
-                                    if (process.product != null)
-                                      const SizedBox(height: 8),
-                                    if (process.fileVersion != null)
-                                      _buildInfoRow(
-                                        'Version',
-                                        process.fileVersion!,
-                                        Icons.info,
-                                      ),
-                                    if (process.fileVersion != null)
-                                      const SizedBox(height: 8),
-                                    if (process.company != null)
-                                      _buildInfoRow(
-                                        'Company',
-                                        process.company!,
-                                        Icons.business,
-                                      ),
-                                    if (process.company != null)
-                                      const SizedBox(height: 8),
-                                    if (process.windowTitle != null)
-                                      _buildInfoRow(
-                                        'Window Title',
-                                        process.windowTitle!,
-                                        Icons.window,
-                                      ),
-                                    if (process.windowTitle != null)
-                                      const SizedBox(height: 8),
-                                    if (process.executablePath != null)
-                                      _buildInfoRow(
-                                        'Executable Path',
-                                        process.executablePath!,
-                                        Icons.folder_open,
-                                      ),
-                                    if (process.executablePath != null)
-                                      const SizedBox(height: 8),
-                                    if (process.startTime != null)
-                                      _buildInfoRow(
-                                        'Started',
-                                        process.formattedStartTime,
-                                        Icons.access_time,
-                                      ),
-                                    if (process.startTime != null)
-                                      const SizedBox(height: 8),
-                                    if (process.commandLine != null &&
-                                        process.commandLine!.isNotEmpty)
-                                      _buildInfoRow(
-                                        'Command Line',
-                                        process.commandLine!,
-                                        Icons.code,
-                                      ),
-                                    if (process.commandLine != null &&
-                                        process.commandLine!.isNotEmpty)
-                                      const SizedBox(height: 16),
-                                    // Quick Copy Buttons
-                                    Wrap(
-                                      spacing: 8,
-                                      runSpacing: 8,
-                                      children: [
-                                        ElevatedButton.icon(
-                                          onPressed: () => _copyToClipboard(
-                                            process.pid.toString(),
-                                            'PID',
-                                          ),
-                                          icon: const Icon(Icons.copy, size: 16),
-                                          label: const Text('Copy PID'),
-                                          style: ElevatedButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 8,
-                                            ),
-                                          ),
-                                        ),
-                                        if (process.executablePath != null)
-                                          ElevatedButton.icon(
-                                            onPressed: () => _copyToClipboard(
-                                              process.executablePath!,
-                                              'Path',
-                                            ),
-                                            icon: const Icon(Icons.copy, size: 16),
-                                            label: const Text('Copy Path'),
-                                            style: ElevatedButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 12,
-                                                vertical: 8,
-                                              ),
-                                            ),
-                                          ),
-                                        if (process.commandLine != null &&
-                                            process.commandLine!.isNotEmpty)
-                                          ElevatedButton.icon(
-                                            onPressed: () => _copyToClipboard(
-                                              process.commandLine!,
-                                              'Command Line',
-                                            ),
-                                            icon: const Icon(Icons.copy, size: 16),
-                                            label: const Text('Copy Command'),
-                                            style: ElevatedButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 12,
-                                                vertical: 8,
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
+                        return ProcessCard(
+                          key: ValueKey(process.pid),
+                          initialInfo: process,
+                          service: _fileHandleService,
+                          onExited: () {
+                            setState(() {
+                              _processes.removeWhere((p) => p.pid == process.pid);
+                            });
+                          },
+                          onTerminate: _terminateProcess,
+                          onCopy: _copyToClipboard,
                         );
                       },
                     ),

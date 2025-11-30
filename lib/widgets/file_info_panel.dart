@@ -2,18 +2,37 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 
-class FileInfoPanel extends StatelessWidget {
+class FileInfoPanel extends StatefulWidget {
   final String filePath;
 
   const FileInfoPanel({super.key, required this.filePath});
 
+  @override
+  State<FileInfoPanel> createState() => _FileInfoPanelState();
+}
+
+class _FileInfoPanelState extends State<FileInfoPanel> {
+  late Future<Map<String, String>> _fileInfoFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _fileInfoFuture = _getFileInfo();
+  }
+
+  @override
+  void didUpdateWidget(covariant FileInfoPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filePath != widget.filePath) {
+      _fileInfoFuture = _getFileInfo();
+    }
+  }
+
   Future<Map<String, String>> _getFileInfo() async {
     try {
-      final file = File(filePath);
-      final stat = await file.stat();
-      final size = stat.size;
-      final modified = stat.modified;
-      
+      // Detect whether the path is a file, folder, or missing
+      final entityType = await FileSystemEntity.type(widget.filePath, followLinks: true);
+
       // Format file size
       String formatSize(int bytes) {
         if (bytes < 1024) return '$bytes B';
@@ -25,7 +44,7 @@ class FileInfoPanel extends StatelessWidget {
         }
         return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
       }
-      
+
       // Format date
       String formatDate(DateTime date) {
         return '${date.year}-${date.month.toString().padLeft(2, '0')}-'
@@ -34,17 +53,58 @@ class FileInfoPanel extends StatelessWidget {
             '${date.minute.toString().padLeft(2, '0')}:'
             '${date.second.toString().padLeft(2, '0')}';
       }
-      
-      return {
-        'Name': path.basename(filePath),
-        'Size': formatSize(size),
-        'Modified': formatDate(modified),
-        'Type': path.extension(filePath).isEmpty 
-            ? 'File' 
-            : path.extension(filePath).substring(1).toUpperCase() + ' File',
-      };
+
+      switch (entityType) {
+        case FileSystemEntityType.directory:
+          final dir = Directory(widget.filePath);
+          final stat = await dir.stat();
+          final modified = stat.modified;
+
+          // Count immediate children (not recursive) for a quick overview
+          final children = await dir.list(followLinks: false).toList();
+          final folderCount = children.whereType<Directory>().length;
+          final fileCount = children.length - folderCount;
+
+          return {
+            'Name': path.basename(widget.filePath),
+            'Type': 'Folder',
+            'Modified': formatDate(modified),
+            'Items': '${children.length} items ($fileCount files, $folderCount folders)',
+          };
+
+        case FileSystemEntityType.file:
+          final file = File(widget.filePath);
+          final stat = await file.stat();
+          final size = stat.size;
+          final modified = stat.modified;
+
+          final extension = path.extension(widget.filePath);
+          final typeLabel = extension.isEmpty
+              ? 'File'
+              : '${extension.substring(1).toUpperCase()} File';
+
+          return {
+            'Name': path.basename(widget.filePath),
+            'Size': formatSize(size),
+            'Modified': formatDate(modified),
+            'Type': typeLabel,
+          };
+
+        case FileSystemEntityType.notFound:
+          return {
+            'Name': path.basename(widget.filePath),
+            'Type': 'Not Found',
+            'Error': 'The path does not exist on disk',
+          };
+
+        default:
+          return {
+            'Name': path.basename(widget.filePath),
+            'Type': 'Unknown',
+          };
+      }
     } catch (e) {
-      return {'Error': 'Unable to read file information'};
+      return {'Error': 'Unable to read file or folder information'};
     }
   }
 
@@ -53,7 +113,7 @@ class FileInfoPanel extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     
     return FutureBuilder<Map<String, String>>(
-      future: _getFileInfo(),
+      future: _fileInfoFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Card(
