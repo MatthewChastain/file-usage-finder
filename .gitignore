@@ -3,6 +3,11 @@
 *.log
 *.pyc
 *.swp
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw*
 .DS_Store
 .atom/
 .build/
@@ -18,21 +23,39 @@ migrate_working_dir/
 *.iws
 .idea/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
+# VS Code
+.vscode/
 
 # Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
 .dart_tool/
+.packages
+.flutter-plugins
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
 /build/
 /coverage/
 /output/
+
+# Generated API docs
+**/doc/api/
+
+# iOS-specific
+**/ios/Flutter/.last_build_id
+**/ios/Runner/GeneratedPluginRegistrant.*
+
+# Android-specific
+**/android/**/local.properties
+**/android/**/GeneratedPluginRegistrant.*
+
+# macOS-specific
+**/macos/Flutter/GeneratedPluginRegistrant.*
+
+# Linux-specific
+**/linux/flutter/generated_plugin_registrant.*
+
+# Web-specific
+**/web/flutter_bootstrap.js
 
 # Symbolication related
 app.*.symbols
