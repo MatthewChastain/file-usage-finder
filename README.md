@@ -306,6 +306,8 @@ For future expansion, you may want to add:
 
 This project is intended to be used and extended as an open-source utility.
 
+> Note: File Usage Finder is MIT-licensed, but it relies on Microsoft Sysinternals Handle.exe at runtime, which is licensed separately under Microsoft’s terms and is not distributed as part of this repository.
+
 - Please open issues or pull requests with fixes and enhancements.
 - Before sending a PR, ensure `flutter analyze` and `flutter test` both pass.
 
