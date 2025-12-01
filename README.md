@@ -133,26 +133,25 @@ Persisted values include:
 
 No JSON configuration file is required in the app directory; everything is per‑user and local to the machine.
 
-For more details / design notes, see:
-
-- `DARK_MODE_IMPLEMENTATION.md`
-- `SETTINGS_PORTABILITY.md`
-- `FEATURES_IMPLEMENTED.md`
 
 ---
 
 ## Requirements
 
-- **Operating system**: Windows 10 or later is recommended
-  - The app is Windows‑only because it depends on Handle.exe and PowerShell
-- **Runtime**:
-  - A standard Flutter desktop runtime is bundled into the built executable
-  - **Internet access (first run only)** to download `Handle.exe`, unless you pre-stage it in `%TEMP%`
-- **Permissions**:
-  - Normal user rights are enough to see processes you own
+- **Target systems** (where you run the app):
+  - Windows 10 or later is recommended.
+  - No Flutter or 7-Zip installation required.
+  - **Internet access (first run only)** to download `Handle.exe`, unless you pre-stage it in `%TEMP%`.
+- **Build machine** (where you build the EXE):
+  - Windows with the tools below installed and on your `PATH`:
+    - Flutter SDK with Windows desktop enabled.
+    - Visual Studio with C++ Desktop workload and Windows 10 SDK.
+    - [7-Zip](https://www.7-zip.org/) with `7z.exe` and `7z.sfx` available (for single-file EXE packaging).
+- **Permissions at runtime**:
+  - Normal user rights are enough to see processes you own.
   - Administrator rights are required to:
-    - See handles owned by some system processes
-    - Terminate protected processes
+    - See handles owned by some system processes.
+    - Terminate protected processes.
 
 ---
 
@@ -185,34 +184,47 @@ flutter pub get
 flutter run -d windows
 ```
 
-4. **Build a release executable**
+4. **Build a single-file EXE for distribution**
 
-```bash
-flutter build windows --release
+On your build machine (with 7-Zip installed):
+
+```powershell
+# Optional: clean build
+./build.ps1 -Clean
+
+# Normal build + package
+./build.ps1
 ```
 
-The main executable will be created at:
+This will:
+
+- Run `flutter build windows`.
+- Copy the build output into the `output/` folder.
+- Create a self-extracting EXE at:
 
 ```text
-build\windows\x64\runner\Release\file_usage_finder.exe
+output\\FileUsageFinder.exe
 ```
 
-5. **(Optional) Apply administrator manifest**
+You can copy **just this file** to any Windows 10+ machine and run it; it will self-extract and start File Usage Finder.
 
-If you want the app to always request elevation, you can use the helper script:
+5. **(Optional) Apply administrator manifest to the runner EXE**
+
+If you want the underlying runner EXE (in `build/windows/x64/runner/Release`) to always request elevation, you can use the helper script:
 
 ```powershell
 ./apply_admin_manifest.ps1
 ```
 
-This rewrites the manifest of the built EXE so Windows prompts for admin on launch.
+This rewrites the manifest of the built runner EXE so Windows prompts for admin on launch the next time you build/package.
 
 ---
 
 ## Usage Walkthrough
 
 1. **Start the app**
-   - Run `file_usage_finder.exe` (elevated if you need to see system processes).
+   - If you built the portable EXE: run `output\\FileUsageFinder.exe` on any Windows 10+ machine.
+   - If you’re running from the build tree: run `build\\\\windows\\\\x64\\\\runner\\\\Release\\\\file_usage_finder.exe`.
 
 2. **Select a target file**
    - Type or paste a path into the text box, **or**
@@ -265,12 +277,8 @@ file-usage-finder/
 ├── windows/                              # Generated Windows runner + platform glue
 ├── test/
 │   └── widget_test.dart                  # Basic smoke test for main UI
-├── build.ps1                             # Helper script for Windows builds
-├── DARK_MODE_IMPLEMENTATION.md
-├── FEATURES_IMPLEMENTED.md
-├── FEATURES_PROGRESS.md
-├── SETTINGS_PORTABILITY.md
-├── TECH_SUPPORT_ENHANCEMENTS.md
+├── build.ps1                             # Helper script for Windows builds (build + package)
+├── LICENSE                               # MIT license
 └── README.md                             # This file
 ```
 
@@ -311,4 +319,4 @@ This project is intended to be used and extended as an open-source utility.
 - Please open issues or pull requests with fixes and enhancements.
 - Before sending a PR, ensure `flutter analyze` and `flutter test` both pass.
 
-> **License:** Add your preferred open‑source license here (e.g., MIT, Apache‑2.0). Once chosen, add a `LICENSE` file at the repo root and update this section to match.
+> **License:** MIT. See the `LICENSE` file at the repo root for full terms.
