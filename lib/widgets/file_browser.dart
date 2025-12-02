@@ -31,6 +31,12 @@ class _FileBrowserState extends State<FileBrowser> {
   String _searchBuffer = '';
   Timer? _searchResetTimer;
 
+  void _resetSearchBuffer() {
+    _searchResetTimer?.cancel();
+    _searchResetTimer = null;
+    _searchBuffer = '';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -70,6 +76,11 @@ class _FileBrowserState extends State<FileBrowser> {
   }
 
   Future<void> _loadDirectory({bool addToHistory = false}) async {
+    // When changing directories, reset any in-progress type-to-select buffer
+    // so the user can immediately start a fresh search in the new location
+    // without waiting for the debounce timer from the previous directory.
+    _resetSearchBuffer();
+
     if (addToHistory) {
       // Truncate forward history
       if (_historyIndex < _history.length - 1) {

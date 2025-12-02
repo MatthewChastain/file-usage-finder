@@ -36,6 +36,9 @@ migrate_working_dir/
 /build/
 /coverage/
 /output/
+/dist/
+/.tools/
+/out_sfx/
 
 # Generated API docs
 **/doc/api/
